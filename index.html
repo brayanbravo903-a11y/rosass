@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Ramo de Flores 3D</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Quicksand:wght@500;600;700&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 45%, #160c18 0%, #070409 65%, #020103 100%);
+      font-family: "Quicksand", -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #fff;
+      touch-action: none;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    .hud {
+      position: fixed;
+      top: 14px;
+      left: 16px;
+      right: 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      z-index: 10;
+      pointer-events: none;
+    }
+    .hint {
+      font-size: 0.78rem;
+      color: rgba(255, 228, 240, 0.82);
+      background: rgba(20, 10, 26, 0.55);
+      border: 1px solid rgba(255, 195, 225, 0.24);
+      border-radius: 999px;
+      padding: 6px 12px;
+      backdrop-filter: blur(8px);
+    }
+    .btn {
+      pointer-events: auto;
+      background: rgba(244, 114, 182, 0.2);
+      border: 1px solid rgba(255, 204, 230, 0.45);
+      color: #fff4f8;
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 0.76rem;
+      font-weight: 700;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+    }
+    .btn:active { transform: scale(0.96); }
+    .caption {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 24px;
+      text-align: center;
+      padding: 0 18px;
+      z-index: 10;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(10px);
+      transition: opacity 1.2s ease, transform 1.2s ease;
+    }
+    .caption.show {
+      opacity: 1;
+      transform: translateY(0);
+    }
+    .caption p {
+      font-family: "Great Vibes", cursive;
+      font-size: clamp(2.1rem, 8vw, 3.2rem);
+      color: #ffe8f2;
+      text-shadow:
+        0 0 14px rgba(255, 125, 180, 0.65),
+        0 0 28px rgba(168, 85, 247, 0.3);
+    }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <span class="hint">Arrastra para girar en 3D</span>
+    <button class="btn" id="replayBtn">Repetir</button>
+  </div>
+
+  <canvas id="scene"></canvas>
+
+  <div class="caption" id="caption">
+    <p>Para ti, siempre</p>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("scene");
+    const ctx = canvas.getContext("2d");
+    const captionEl = document.getElementById("caption");
+
+    let vw = 360, vh = 640, dpr = 1;
+    function resize() {
+      vw = Math.max(1, window.innerWidth || 360);
+      vh = Math.max(1, window.innerHeight || 640);
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(vw * dpr);
+      canvas.height = Math.floor(vh * dpr);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    const clamp01 = (v) => Math.max(0, Math.min(1, v));
+    const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+    const easeOutBack = (t) => {
+      const c1 = 1.35;
+      const c3 = c1 + 1;
+      return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+    };
+
+    function rotate3D(p, yaw, pitch) {
+      const cy = Math.cos(yaw), sy = Math.sin(yaw);
+      const cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const x1 = p.x * cy - p.z * sy;
+      const z1 = p.x * sy + p.z * cy;
+      const y2 = p.y * cp - z1 * sp;
+      const z2 = p.y * sp + z1 * cp;
+      return { x: x1, y: y2, z: z2 };
+    }
+
+    function project(p, cx, cy, scale, fov) {
+      const k = fov / (fov + p.z + 2.8);
+      return { x: cx + p.x * scale * k, y: cy - p.y * scale * k, z: p.z, k };
+    }
+
+    const grainCanvas = document.createElement("canvas");
+    grainCanvas.width = 64;
+    grainCanvas.height = 64;
+    const gCtx = grainCanvas.getContext("2d");
+    const gImg = gCtx.createImageData(64, 64);
+    for (let i = 0; i < gImg.data.length; i += 4) {
+      const v = 120 + ((i * 29) % 50);
+      gImg.data[i] = v;
+      gImg.data[i + 1] = v;
+      gImg.data[i + 2] = v;
+      gImg.data[i + 3] = 10;
+    }
+    gCtx.putImageData(gImg, 0, 0);
+    const grainPattern = ctx.createPattern(grainCanvas, "repeat");
+
+    const stems = [
+      { top: { x: 0.0,   y: 1.05, z: 0.02 },  ctrl: { x: 0.03,  y: 0.1, z: 0.0 },   delay: 0.0 },
+      { top: { x: -0.34, y: 0.78, z: 0.18 },  ctrl: { x: -0.18, y: 0.05, z: 0.08 }, delay: 0.08 },
+      { top: { x: 0.36,  y: 0.82, z: 0.14 },  ctrl: { x: 0.18,  y: 0.08, z: 0.06 }, delay: 0.10 },
+      { top: { x: -0.22, y: 0.42, z: -0.24 }, ctrl: { x: -0.12, y: -0.1, z: -0.1 }, delay: 0.16 },
+      { top: { x: 0.25,  y: 0.48, z: -0.20 }, ctrl: { x: 0.12,  y: -0.1, z: -0.08 }, delay: 0.18 },
+      { top: { x: -0.52, y: 0.32, z: 0.05 },  ctrl: { x: -0.26, y: -0.15, z: 0.02 }, delay: 0.22 },
+      { top: { x: 0.50,  y: 0.35, z: -0.04 }, ctrl: { x: 0.25,  y: -0.15, z: -0.02 }, delay: 0.24 }
+    ];
+
+    const flowers = [
+      { pos: { x: 0.0,   y: 1.05, z: 0.02 },  scale: 0.44, petals: 6, delay: 0.35, tint: "pink" },
+      { pos: { x: -0.34, y: 0.78, z: 0.18 },  scale: 0.36, petals: 6, delay: 0.44, tint: "blush" },
+      { pos: { x: 0.36,  y: 0.82, z: 0.14 },  scale: 0.38, petals: 6, delay: 0.48, tint: "pink" },
+      { pos: { x: -0.22, y: 0.42, z: -0.24 }, scale: 0.32, petals: 5, delay: 0.55, tint: "rose" },
+      { pos: { x: 0.25,  y: 0.48, z: -0.20 }, scale: 0.33, petals: 5, delay: 0.58, tint: "blush" },
+      { pos: { x: -0.52, y: 0.32, z: 0.05 },  scale: 0.29, petals: 5, delay: 0.62, tint: "rose" },
+      { pos: { x: 0.50,  y: 0.35, z: -0.04 }, scale: 0.30, petals: 5, delay: 0.65, tint: "pink" }
+    ];
+
+    const leaves = [
+      { pos: { x: -0.08, y: -0.25, z: 0.12 }, yaw: 0.6,  pitch: -0.35, len: 0.52, wid: 0.14, delay: 0.20 },
+      { pos: { x: 0.10,  y: -0.15, z: 0.10 }, yaw: -0.7, pitch: -0.30, len: 0.56, wid: 0.15, delay: 0.24 },
+      { pos: { x: -0.18, y: 0.12,  z: -0.08 },yaw: 0.9,  pitch: -0.20, len: 0.46, wid: 0.12, delay: 0.28 },
+      { pos: { x: 0.20,  y: 0.18,  z: -0.06 },yaw: -0.85,pitch: -0.25, len: 0.48, wid: 0.13, delay: 0.32 },
+      { pos: { x: -0.04, y: 0.45,  z: 0.15 }, yaw: 0.4,  pitch: -0.45, len: 0.38, wid: 0.10, delay: 0.36 },
+      { pos: { x: 0.06,  y: 0.52,  z: 0.12 }, yaw: -0.5, pitch: -0.40, len: 0.40, wid: 0.11, delay: 0.38 }
+    ];
+
+    const TINTS = {
+      pink:  { base: "#d95b8c", mid: "#f7a8c8", tip: "#fff5f9", vein: "rgba(130, 30, 70, 0.22)" },
+      blush: { base: "#e07a9f", mid: "#fbcfe8", tip: "#ffffff", vein: "rgba(150, 50, 90, 0.18)" },
+      rose:  { base: "#b83b6a", mid: "#f48fb1", tip: "#ffeaf2", vein: "rgba(100, 15, 50, 0.26)" }
+    };
+
+    let userYaw = 0, userPitch = 0;
+    let dragging = false, lastX = 0, lastY = 0;
+
+    canvas.addEventListener("pointerdown", (e) => {
+      dragging = true;
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener("pointermove", (e) => {
+      if (!dragging) return;
+      userYaw += (e.clientX - lastX) * 0.007;
+      userPitch = Math.max(-0.55, Math.min(0.55, userPitch + (e.clientY - lastY) * 0.005));
+      lastX = e.clientX;
+      lastY = e.clientY;
+    });
+    window.addEventListener("pointerup", () => { dragging = false; });
+
+    let startTime = performance.now();
+    document.getElementById("replayBtn").addEventListener("click", () => {
+      startTime = performance.now();
+      userYaw = 0;
+      userPitch = 0;
+      captionEl.classList.remove("show");
+    });
+
+    function drawLeaf3D(lf, grow, yaw, pitch, cx, cy, scale, fov) {
+      if (grow <= 0.02) return;
+      const g = easeOutBack(grow);
+      const p0 = rotate3D(lf.pos, yaw, pitch);
+      const dir = rotate3D({
+        x: Math.cos(lf.yaw) * lf.len * g,
+        y: Math.sin(lf.pitch) * lf.len * g,
+        z: Math.sin(lf.yaw) * lf.len * g
+      }, yaw, pitch);
+      const side = rotate3D({
+        x: -Math.sin(lf.yaw) * lf.wid * g,
+        y: 0.04 * g,
+        z: Math.cos(lf.yaw) * lf.wid * g
+      }, yaw, pitch);
+
+      const base = project(p0, cx, cy, scale, fov);
+      const tip = project({ x: p0.x + dir.x, y: p0.y + dir.y, z: p0.z + dir.z }, cx, cy, scale, fov);
+      const left = project({ x: p0.x + dir.x * 0.55 + side.x, y: p0.y + dir.y * 0.55 + side.y, z: p0.z + dir.z * 0.55 + side.z }, cx, cy, scale, fov);
+      const right = project({ x: p0.x + dir.x * 0.55 - side.x, y: p0.y + dir.y * 0.55 - side.y, z: p0.z + dir.z * 0.55 - side.z }, cx, cy, scale, fov);
+
+      const grad = ctx.createLinearGradient(base.x, base.y, tip.x, tip.y);
+      grad.addColorStop(0, "#193822");
+      grad.addColorStop(0.55, "#2f6b3e");
+      grad.addColorStop(1, "#5ca368");
+
+      ctx.beginPath();
+      ctx.moveTo(base.x, base.y);
+      ctx.quadraticCurveTo(left.x, left.y, tip.x, tip.y);
+      ctx.quadraticCurveTo(right.x, right.y, base.x, base.y);
+      ctx.closePath();
+      ctx.fillStyle = grad;
+      ctx.fill();
+      if (grainPattern) {
+        ctx.save();
+        ctx.clip();
+        ctx.fillStyle = grainPattern;
+        ctx.fillRect(0, 0, vw, vh);
+        ctx.restore();
+      }
+      ctx.strokeStyle = "rgba(180, 230, 190, 0.32)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(base.x, base.y);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.stroke();
+    }
+
+    function drawFlower3D(fl, grow, yaw, pitch, cx, cy, scale, fov, elapsed) {
+      if (grow <= 0.02) return;
+      const g = easeOutBack(grow);
+      const tint = TINTS[fl.tint] || TINTS.pink;
+      const centerRot = rotate3D(fl.pos, yaw, pitch);
+      const centerProj = project(centerRot, cx, cy, scale, fov);
+
+      const petalList = [];
+      const layers = [
+        { count: fl.petals, r: fl.scale * g, tilt: 0.78, w: fl.scale * 0.44 * g, alpha: 0.96 },
+        { count: Math.max(4, fl.petals - 1), r: fl.scale * 0.70 * g, tilt: 0.45, w: fl.scale * 0.34 * g, alpha: 1.0 }
+      ];
+
+      for (let li = 0; li < layers.length; li++) {
+        const L = layers[li];
+        for (let i = 0; i < L.count; i++) {
+          const ang = (i / L.count) * Math.PI * 2 + li * 0.5 + elapsed * 0.12;
+          const localTip = {
+            x: Math.cos(ang) * L.r * Math.sin(L.tilt),
+            y: Math.cos(L.tilt) * L.r,
+            z: Math.sin(ang) * L.r * Math.sin(L.tilt)
+          };
+          const localSide = {
+            x: -Math.sin(ang) * L.w,
+            y: L.r * 0.45,
+            z: Math.cos(ang) * L.w
+          };
+
+          const tip3 = rotate3D({
+            x: fl.pos.x + localTip.x,
+            y: fl.pos.y + localTip.y,
+            z: fl.pos.z + localTip.z
+          }, yaw, pitch);
+          const side3 = rotate3D({
+            x: fl.pos.x + localTip.x * 0.65 + localSide.x,
+            y: fl.pos.y + localSide.y,
+            z: fl.pos.z + localTip.z * 0.65 + localSide.z
+          }, yaw, pitch);
+          const side3B = rotate3D({
+            x: fl.pos.x + localTip.x * 0.65 - localSide.x,
+            y: fl.pos.y + localSide.y,
+            z: fl.pos.z + localTip.z * 0.65 - localSide.z
+          }, yaw, pitch);
+
+          petalList.push({
+            z: tip3.z,
+            tip: project(tip3, cx, cy, scale, fov),
+            sA: project(side3, cx, cy, scale, fov),
+            sB: project(side3B, cx, cy, scale, fov),
+            alpha: L.alpha
+          });
+        }
+      }
+
+      petalList.sort((a, b) => b.z - a.z);
+
+      for (const p of petalList) {
+        const grad = ctx.createLinearGradient(centerProj.x, centerProj.y, p.tip.x, p.tip.y);
+        grad.addColorStop(0, tint.base);
+        grad.addColorStop(0.6, tint.mid);
+        grad.addColorStop(1, tint.tip);
+
+        ctx.save();
+        ctx.globalAlpha = p.alpha;
+        ctx.beginPath();
+        ctx.moveTo(centerProj.x, centerProj.y);
+        ctx.quadraticCurveTo(p.sA.x, p.sA.y, p.tip.x, p.tip.y);
+        ctx.quadraticCurveTo(p.sB.x, p.sB.y, centerProj.x, centerProj.y);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+
+        if (grainPattern) {
+          ctx.clip();
+          ctx.fillStyle = grainPattern;
+          ctx.fillRect(0, 0, vw, vh);
+        }
+        ctx.strokeStyle = tint.vein;
+        ctx.lineWidth = 0.85;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      const coreR = Math.max(2.5, fl.scale * scale * 0.055 * centerProj.k * g);
+      const cg = ctx.createRadialGradient(centerProj.x, centerProj.y, 0.5, centerProj.x, centerProj.y, coreR * 1.4);
+      cg.addColorStop(0, "#fffbeb");
+      cg.addColorStop(0.6, "#f59e0b");
+      cg.addColorStop(1, "rgba(245, 158, 11, 0)");
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.arc(centerProj.x, centerProj.y, coreR * 1.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    function drawButterfly(elapsed, yaw, pitch, cx, cy, scale, fov) {
+      const t = elapsed * 0.55;
+      const pos = rotate3D({
+        x: 0.45 + Math.cos(t) * 0.35,
+        y: 0.85 + Math.sin(t * 1.7) * 0.16,
+        z: 0.42 + Math.sin(t) * 0.28
+      }, yaw, pitch);
+      const p = project(pos, cx, cy, scale, fov);
+      const flap = 0.35 + 0.65 * Math.abs(Math.sin(elapsed * 9.5));
+
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(Math.sin(t) * 0.25);
+
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.scale(side * flap, 1);
+        const wg = ctx.createLinearGradient(0, 0, 18, -14);
+        wg.addColorStop(0, "#fde68a");
+        wg.addColorStop(0.55, "#f9a8d4");
+        wg.addColorStop(1, "#e879f9");
+        ctx.fillStyle = wg;
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.bezierCurveTo(18, -16, 22, 2, 4, 8);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+      ctx.restore();
+    }
+
+    function draw(now) {
+      const elapsed = (now - startTime) / 1000;
+      const cycle = elapsed % 12.5;
+      const stemP = easeOutCubic(clamp01(cycle / 2.6));
+      const bloomP = clamp01((cycle - 1.6) / 4.2);
+      captionEl.classList.toggle("show", cycle > 4.2);
+
+      ctx.save();
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, vw, vh);
+
+      const cx = vw * 0.5;
+      const cy = vh * 0.70;
+      const scale = Math.min(vw * 0.78, vh * 0.42, 310);
+      const fov = 5.2;
+
+      const yaw = Math.sin(elapsed * 0.4) * 0.28 + userYaw;
+      const pitch = 0.14 + userPitch;
+
+      ctx.lineCap = "round";
+      for (const st of stems) {
+        const p = easeOutCubic(clamp01((stemP - st.delay) / 0.75));
+        if (p <= 0) continue;
+        const base = project(rotate3D({ x: 0, y: -1.15, z: 0 }, yaw, pitch), cx, cy, scale, fov);
+        const ctrl = project(rotate3D(st.ctrl, yaw, pitch), cx, cy, scale, fov);
+        const endPos = {
+          x: st.top.x * p,
+          y: -1.15 + (st.top.y + 1.15) * p,
+          z: st.top.z * p
+        };
+        const end = project(rotate3D(endPos, yaw, pitch), cx, cy, scale, fov);
+
+        ctx.strokeStyle = "#2d6a3e";
+        ctx.lineWidth = Math.max(2.5, scale * 0.014);
+        ctx.beginPath();
+        ctx.moveTo(base.x, base.y);
+        ctx.quadraticCurveTo(ctrl.x, ctrl.y, end.x, end.y);
+        ctx.stroke();
+      }
+
+      for (const lf of leaves) {
+        const g = clamp01((stemP - lf.delay) / 0.5);
+        drawLeaf3D(lf, g, yaw, pitch, cx, cy, scale, fov);
+      }
+
+      const sortedFlowers = flowers
+        .map((fl) => ({ fl, rot: rotate3D(fl.pos, yaw, pitch) }))
+        .sort((a, b) => b.rot.z - a.rot.z);
+
+      for (const item of sortedFlowers) {
+        const g = clamp01((bloomP - item.fl.delay * 0.55) / 0.45);
+        drawFlower3D(item.fl, g, yaw, pitch, cx, cy, scale, fov, elapsed);
+      }
+
+      if (cycle > 4.6) {
+        ctx.globalAlpha = clamp01((cycle - 4.6) / 1.2);
+        drawButterfly(elapsed, yaw, pitch, cx, cy, scale, fov);
+        ctx.globalAlpha = 1;
+      }
+
+      if (stemP > 0.35) {
+        const tie = project(rotate3D({ x: 0, y: -0.95, z: 0.04 }, yaw, pitch), cx, cy, scale, fov);
+        ctx.fillStyle = "#b83b6a";
+        ctx.beginPath();
+        ctx.ellipse(tie.x, tie.y, scale * 0.09, scale * 0.025, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.restore();
+      requestAnimationFrame(draw);
+    }
+
+    requestAnimationFrame(draw);
+  </script>
+</body>
+</html>
